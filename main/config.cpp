@@ -140,7 +140,7 @@ esp_err_t heater_config_load(void) {
     fclose(fp);
     buffer[read] = '\0';
 
-    DynamicJsonDocument doc(1024);
+    JsonDocument doc;
     auto err = deserializeJson(doc, buffer);
     if (err) {
         ESP_LOGE(TAG, "Failed to parse config file: %s", err.c_str());
@@ -206,7 +206,7 @@ esp_err_t heater_config_load(void) {
 }
 
 esp_err_t heater_config_save(void) {
-    StaticJsonDocument<512> doc;
+    JsonDocument doc;
     char time_buffer[6];
     heater_config_string_from_minutes(s_config.day_start_minutes, time_buffer, sizeof(time_buffer));
     doc["day_start"] = time_buffer;
@@ -298,7 +298,7 @@ esp_err_t heater_config_apply_json(const char *json_payload) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    DynamicJsonDocument doc(1024);
+    JsonDocument doc;
     auto err = deserializeJson(doc, json_payload);
     if (err) {
         ESP_LOGE(TAG, "Failed to parse websocket payload: %s", err.c_str());

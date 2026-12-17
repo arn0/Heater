@@ -35,7 +35,6 @@ static const char *TAG = "webserver";
 int led_state = 0;
 
 static bool json_get_string( const char *json, const char *key, char *out, size_t out_len );
-static bool json_get_int64( const char *json, const char *key, int64_t *out );
 /* Max length a file path can have on storage */ // FIXME: remove CONFIG_, get acurate file name length
 #define CONFIG_SPIFFS_OBJ_NAME_LEN 32
 #define FILE_PATH_MAX ( ESP_VFS_PATH_MAX + CONFIG_SPIFFS_OBJ_NAME_LEN )
@@ -331,41 +330,6 @@ static bool json_get_string( const char *json, const char *key, char *out, size_
 	out[copy] = '\0';
 	return true;
 }
-
-static bool json_get_int64( const char *json, const char *key, int64_t *out ) {
-	if (!json || !key || !out) {
-		return false;
-	}
-	char pattern[64];
-	int written = snprintf( pattern, sizeof( pattern ), "\"%s\"", key );
-	if (written <= 0 || written >= (int)sizeof( pattern )) {
-		return false;
-	}
-	const char *pos = strstr( json, pattern );
-	if (!pos) {
-		return false;
-	}
-	pos += written;
-	while (*pos && isspace( (unsigned char)*pos )) {
-		++pos;
-	}
-	if (*pos != ':') {
-		return false;
-	}
-	++pos;
-	while (*pos && isspace( (unsigned char)*pos )) {
-		++pos;
-	}
-	char *endptr = NULL;
-	long long value = strtoll( pos, &endptr, 10 );
-	if (pos == endptr) {
-		return false;
-	}
-	*out = value;
-	return true;
-}
-
-
 
 int16_t do_checksum( int8_t *buffer, size_t size ) {
 	int16_t sum = 0;
