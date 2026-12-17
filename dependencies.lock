@@ -67,7 +67,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.0.2
+    version: 6.1.1
   lvgl/lvgl:
     component_hash: 948bff879a345149b83065535bbc4a026ce9f47498a22881e432a264b9098015
     dependencies: []
@@ -78,7 +78,7 @@ dependencies:
   nimble_central_utils:
     dependencies: []
     source:
-      path: ../../../../.espressif/v6.0/esp-idf/examples/bluetooth/nimble/common/nimble_central_utils
+      path: ../../../../.espressif/v6.1.1/esp-idf/examples/bluetooth/nimble/common/nimble_central_utils
       type: local
     version: '*'
 direct_dependencies:
