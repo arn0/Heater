@@ -211,42 +211,13 @@ void webserver_notify_schedule_update(void) {
 	}
 }
 
-/*
- * @brief WebSocket has been closed, clean up associated data structures
- * @param context Unused here, but had to be nonzero for this callback to be called upon socket close
- */
-
-static void socket_close_cleanup( struct websock_instance *context ) {
-	if (context && context->handle) {
-		httpd_ws_client_info_t st = httpd_ws_get_fd_info( context->handle, context->descriptor );
-		switch (st) {
-		case HTTPD_WS_CLIENT_INVALID:
-			ESP_LOGI( TAG, "Lost our client handler. Reason: INVALID" );
-			/* fallthrough: treat as real close and clear slot */
-			context->handle = NULL;
-			context->descriptor = 0;
-			return;
-		case HTTPD_WS_CLIENT_HTTP:
-			ESP_LOGI( TAG, "Lost our client handler. Reason: HTTP (not WS)" );
-			/* This callback fires at the end of the HTTP handshake. Do NOT clear slot here. */
-			return;
-		case HTTPD_WS_CLIENT_WEBSOCKET:
-			ESP_LOGI( TAG, "Lost our client handler. Reason: WEBSOCKET (peer close)" );
-			context->handle = NULL;
-			context->descriptor = 0;
-			return;
-		default:
-			ESP_LOGI( TAG, "Lost our client handler." );
-			return;
-		}
-	} else {
-		ESP_LOGI( TAG, "Lost our client handler." );
-	}
-}
-
+/* Only the session teardown releases the slot. An earlier release could
+ * let the old session's free_ctx clear a newly registered client. */
 static void websocket_close_free_ctx( void *ctx ) {
-	if (ctx) {
-		socket_close_cleanup( (struct websock_instance *)ctx );
+	struct websock_instance *client = ctx;
+	if (client) {
+		client->handle = NULL;
+		client->descriptor = 0;
 	}
 }
 
@@ -261,8 +232,7 @@ static esp_err_t send_sensor_update_frame( char *buffer, size_t client ) {
 	/* Verify that the FD is still a WS client before sending */
 	httpd_ws_client_info_t st = httpd_ws_get_fd_info( websock_clients[client].handle, websock_clients[client].descriptor );
 	if (st != HTTPD_WS_CLIENT_WEBSOCKET) {
-		ESP_LOGW( TAG, "WS client %d not in WEBSOCKET state (%d) — cleaning up", (int)websock_clients[client].descriptor, (int)st );
-		socket_close_cleanup( &websock_clients[client] );
+		ESP_LOGW( TAG, "WS client %d not in WEBSOCKET state (%d)", (int)websock_clients[client].descriptor, (int)st );
 		return ESP_ERR_INVALID_STATE;
 	}
 
@@ -276,8 +246,7 @@ static esp_err_t send_sensor_update_frame( char *buffer, size_t client ) {
 	esp_err_t err = httpd_ws_send_frame_async( websock_clients[client].handle, websock_clients[client].descriptor, &ws_frame );
 	if (err != ESP_OK) {
 		ESP_LOGW( TAG, "httpd_ws_send_frame_async failed for fd %d: %s", (int)websock_clients[client].descriptor, esp_err_to_name( err ) );
-		/* Drop this client slot so we stop sending to dead sockets */
-		socket_close_cleanup( &websock_clients[client] );
+		httpd_sess_trigger_close( websock_clients[client].handle, websock_clients[client].descriptor );
 		return err;
 	}
 	return ESP_OK;
@@ -432,72 +401,41 @@ static void send_sensor_update(void *arg) {
 	} while (true);
 }
 
-/*
- * URI handler for WebSocket
- */
+/* ESP-IDF 6.1 dispatches the completed handshake separately from frames. */
+static esp_err_t websocket_post_handshake( httpd_req_t *req ) {
+	const int fd = httpd_req_to_sockfd( req );
+	if (fd < 0) {
+		return ESP_FAIL;
+	}
+
+	for (size_t i = 0; i < MAX_WEBSOCK_CLIENTS; ++i) {
+		if (websock_clients[i].handle == req->handle && websock_clients[i].descriptor == fd) {
+			return ESP_OK;
+		}
+	}
+
+	for (size_t i = 0; i < MAX_WEBSOCK_CLIENTS; ++i) {
+		if (websock_clients[i].handle == NULL) {
+			websock_clients[i].descriptor = fd;
+			websock_clients[i].handle = req->handle;
+			req->sess_ctx = &websock_clients[i];
+			req->free_ctx = websocket_close_free_ctx;
+			ESP_LOGI( TAG, "WebSocket client fd %d registered in slot %u", fd, (unsigned)i );
+			next_log_time = 0;
+			webserver_notify_schedule_update();
+			return ESP_OK;
+		}
+	}
+	ESP_LOGW( TAG, "Already have %d clients, accepting without tracking", MAX_WEBSOCK_CLIENTS );
+	return ESP_OK;
+}
 
 static esp_err_t get_ws_handler( httpd_req_t *req ) {
-	size_t i;
 	const char *json_str;
 	char type_buf[32] = { 0 };
 
 	if (req->method == HTTP_GET) {
-		ESP_LOGI( TAG, "Handshake done, the new connection was opened" );
-
-		/* Diagnose missing/invalid WS headers */
-		char hbuf[96];
-		size_t hlen;
-		hlen = httpd_req_get_hdr_value_len( req, "Upgrade" );
-		if (hlen > 0 && hlen < sizeof( hbuf )) {
-			httpd_req_get_hdr_value_str( req, "Upgrade", hbuf, sizeof( hbuf ) );
-			ESP_LOGI( TAG, "WS header Upgrade: %s", hbuf );
-		} else {
-			ESP_LOGW( TAG, "WS header Upgrade missing or too long (%u)", (unsigned)hlen );
-		}
-		hlen = httpd_req_get_hdr_value_len( req, "Connection" );
-		if (hlen > 0 && hlen < sizeof( hbuf )) {
-			httpd_req_get_hdr_value_str( req, "Connection", hbuf, sizeof( hbuf ) );
-			ESP_LOGI( TAG, "WS header Connection: %s", hbuf );
-		} else {
-			ESP_LOGW( TAG, "WS header Connection missing or too long (%u)", (unsigned)hlen );
-		}
-		hlen = httpd_req_get_hdr_value_len( req, "Sec-WebSocket-Key" );
-		if (hlen > 0 && hlen < sizeof( hbuf )) {
-			httpd_req_get_hdr_value_str( req, "Sec-WebSocket-Key", hbuf, sizeof( hbuf ) );
-			ESP_LOGI( TAG, "WS header Sec-WebSocket-Key: %s", hbuf );
-		} else {
-			ESP_LOGW( TAG, "WS header Sec-WebSocket-Key missing or too long (%u)", (unsigned)hlen );
-		}
-		hlen = httpd_req_get_hdr_value_len( req, "Sec-WebSocket-Version" );
-		if (hlen > 0 && hlen < sizeof( hbuf )) {
-			httpd_req_get_hdr_value_str( req, "Sec-WebSocket-Version", hbuf, sizeof( hbuf ) );
-			ESP_LOGI( TAG, "WS header Sec-WebSocket-Version: %s", hbuf );
-		} else {
-			ESP_LOGW( TAG, "WS header Sec-WebSocket-Version missing or too long (%u)", (unsigned)hlen );
-		}
-
-		for (i = 0; i < MAX_WEBSOCK_CLIENTS; i++) {
-			if (websock_clients[i].handle == req->handle && websock_clients[i].descriptor == httpd_req_to_sockfd( req )) { // client already connected
-				return ESP_OK;
-			}
-		}
-
-		/* Keep existing slots; rely on server to close stale sockets */
-
-		for (i = 0; i < MAX_WEBSOCK_CLIENTS; i++) {
-			if (websock_clients[i].handle == NULL) {
-				ESP_LOGI( TAG, "Have a new client, %d now", i + 1 );
-				websock_clients[i].handle = req->handle;
-				websock_clients[i].descriptor = httpd_req_to_sockfd( req );
-				req->sess_ctx = (void *)&websock_clients[i];
-				req->free_ctx = websocket_close_free_ctx;
-				next_log_time = 0; // send update immediately
-				webserver_notify_schedule_update();
-				return ESP_OK;
-			}
-		}
-		ESP_LOGW( TAG, "Already have %d clients, accepting without tracking", MAX_WEBSOCK_CLIENTS );
-		return ESP_OK;
+		return httpd_resp_send_err( req, HTTPD_400_BAD_REQUEST, "WebSocket upgrade required" );
 	}
 
 	httpd_ws_frame_t ws_pkt;
@@ -908,7 +846,8 @@ httpd_handle_t webserver_start( void ) {
 														.method = HTTP_GET,
 														.handler = get_ws_handler,
 														.user_ctx = NULL,
-														.is_websocket = true };
+														.is_websocket = true,
+														.ws_post_handshake_cb = websocket_post_handshake };
 		httpd_register_uri_handler( server, &get_ws );
 
 		httpd_uri_t file_download = {
