@@ -13,7 +13,7 @@ static const heater_config_t kDefaultConfig = {
     .night_start_minutes = 22 * 60 + 30,
     .day_temperature = 20.0f,
     .night_temperature = 17.0f,
-    .floor_temperature = 12.0f,
+    .floor_temperature = 6.0f,
     .night_enabled = true,
     .preheat_min_minutes = 30,
     .preheat_max_minutes = 90,
@@ -50,7 +50,7 @@ static void normalize_config(heater_config_t *cfg) {
     cfg->day_start_minutes = clamp_int(cfg->day_start_minutes, 0, 23 * 60 + 59);
     cfg->night_start_minutes = clamp_int(cfg->night_start_minutes, 0, 23 * 60 + 59);
 
-    cfg->floor_temperature = clamp_float(cfg->floor_temperature, 5.0f, 25.0f);
+    cfg->floor_temperature = clamp_float(cfg->floor_temperature, kDefaultConfig.floor_temperature, 25.0f);
     cfg->day_temperature = clamp_float(cfg->day_temperature, cfg->floor_temperature, 26.0f);
 
     if (cfg->night_enabled) {
